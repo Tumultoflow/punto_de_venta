@@ -182,25 +182,36 @@ elif menu == "Inventario":
             e_foto = st.file_uploader("Cambiar Foto", type=["jpg","png","jpeg"], key="ed_foto")
         
         with ce2:
-            st.write("**Variantes Existentes**")
-            ex_c = st.text_input("Color", key="v_c_ed").upper().strip()
-            ex_t = st.text_input("Talla", key="v_t_ed").upper().strip()
-            ex_s = st.number_input("Stock", 0, key="v_s_ed")
-            if st.button("➕ Actualizar Variante", key="btn_v_ed"):
-                if ex_c and ex_t:
-                    st.session_state.temp_matriz.setdefault(ex_c, {})[ex_t] = int(ex_s)
-                    st.rerun()
-            
-            st.divider()
+            st.write("**Variantes Existentes (Edita la cantidad directo)**")
             for cn, tallas in list(st.session_state.temp_matriz.items()):
                 if cn != "_info_extra":
                     for tn, qs in list(tallas.items()):
-                        r1, r2 = st.columns([4,1])
-                        r1.write(f"🔹 {cn} | {tn}: **{qs} pzas**")
-                        if r2.button("🗑️", key=f"del_{cn}_{tn}"):
+                        r1, r2, r3 = st.columns([2.5, 1.5, 0.7])
+                        r1.write(f"🔹 **{cn}** | {tn}")
+                        nuevo_stock = r2.number_input(
+                            "Stock",
+                            min_value=0,
+                            value=int(qs),
+                            step=1,
+                            key=f"stk_{st.session_state.edit_id}_{cn}_{tn}",
+                            label_visibility="collapsed"
+                        )
+                        st.session_state.temp_matriz[cn][tn] = int(nuevo_stock)
+                        if r3.button("🗑️", key=f"del_{cn}_{tn}"):
                             del st.session_state.temp_matriz[cn][tn]
-                            if not st.session_state.temp_matriz[cn]: del st.session_state.temp_matriz[cn]
+                            if not st.session_state.temp_matriz[cn]:
+                                del st.session_state.temp_matriz[cn]
                             st.rerun()
+
+            st.divider()
+            st.write("**➕ Agregar nueva variante**")
+            ex_c = st.text_input("Color", key="v_c_ed").upper().strip()
+            ex_t = st.text_input("Talla", key="v_t_ed").upper().strip()
+            ex_s = st.number_input("Stock", 0, key="v_s_ed")
+            if st.button("➕ Añadir / Sobrescribir Variante", key="btn_v_ed"):
+                if ex_c and ex_t:
+                    st.session_state.temp_matriz.setdefault(ex_c, {})[ex_t] = int(ex_s)
+                    st.rerun()
 
         if st.button("💾 GUARDAR CAMBIOS", type="primary", use_container_width=True):
             url = subir_imagen_supabase(e_foto, e_sku) or p['foto_path']

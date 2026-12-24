@@ -118,81 +118,263 @@ if menu == "Ventas":
     st.header("💰 Punto de Venta")
     metodos = [m['valor'] for m in obtener_config("metodo_pago")] or ["EFECTIVO"]
     vendedores = [v['valor'] for v in obtener_config("vendedor")] or ["TIENDA"]
-    
-    res = supabase.table("productos").select("*").gt("stock", 0).execute()
-    if res.data:
-        df_p = pd.DataFrame(res.data)
-        busq_v = st.text_input("🔍 Buscar producto...")
-        if busq_v: 
-            df_p = df_p[df_p['nombre'].str.contains(busq_v, case=False) | df_p['codigo'].str.contains(busq_v, case=False)]
-        
-        if not df_p.empty:
-            sel_list = [f"{r['codigo']} - {r['nombre']}" for _, r in df_p.iterrows()]
-            sel = st.selectbox("Seleccionar Producto", sel_list)
-            item = df_p[df_p['codigo'] == sel.split(" - ")[0]].iloc[0]
-            
-            c1, c2 = st.columns([1, 2])
-            with c1:
-                f_url = item.get('foto_path')
-                if f_url and str(f_url).startswith("http"):
-                    st.image(f_url, width=250)
-                else: st.info("Sin imagen")
-            with c2:
-                data_desc = cargar_json_seguro(item['descripcion'])
-                matriz = {k: v for k, v in data_desc.items() if k != "_info_extra"}
-                
-                if matriz:
-                    v_col = st.selectbox("Color", list(matriz.keys()))
-                    v_tal = st.selectbox("Talla", list(matriz[v_col].keys()))
-                    stock_v = matriz[v_col][v_tal]
-                    st.metric("Stock disponible", stock_v)
-                    v_cant = st.number_input("Cantidad", 1, max(1, int(stock_v)))
-                else:
-                    v_col, v_tal, v_cant = "N/A", "N/A", st.number_input("Cantidad", 1, int(item['stock']))
 
-                v_pre = st.number_input("Precio ($)", value=float(item['precio_pub']))
-                sel_vendedor = st.selectbox("Vendedor", vendedores)
-                
-                if st.button("➕ Añadir al carrito", use_container_width=True):
-                    st.session_state.carrito.append({
-                        "temp_id": datetime.now().timestamp(), "id": item['id'], "Producto": item['nombre'], 
-                        "Cantidad": v_cant, "Precio": v_pre, "Color": v_col, "Talla": v_tal,
-                        "Vendedor": sel_vendedor, "es_matriz": bool(matriz), "codigo": item['codigo'],
-                        "precio_inv": float(item['precio_inv'])
-                    })
-                    st.success("Añadido")
+    tab_venta, tab_cobrar = st.tabs(["🛒 Nueva Venta", "💳 Cuentas por Cobrar"])
 
-    if st.session_state.carrito:
-        st.divider()
-        st.subheader("🛒 Resumen")
-        sel_metodo = st.selectbox("Pago", metodos)
-        total_vta = sum(p['Precio'] * p['Cantidad'] for p in st.session_state.carrito)
-        
-        for i, p in enumerate(st.session_state.carrito):
-            col_t, col_b = st.columns([5, 1])
-            col_t.write(f"**{p['Cantidad']}x {p['Producto']}** ({p['Color']}/{p['Talla']}) — `${p['Precio']*p['Cantidad']:,.2f}`")
-            if col_b.button("❌", key=f"del_v_{p['temp_id']}"):
-                st.session_state.carrito.pop(i); st.rerun()
-        
-        st.write(f"### Total: ${total_vta:,.2f}")
-        if st.button("🚀 FINALIZAR VENTA", type="primary", use_container_width=True):
-            for p in st.session_state.carrito:
-                prod_db = supabase.table("productos").select("*").eq("id", p['id']).execute().data[0]
-                full_desc = cargar_json_seguro(prod_db['descripcion'])
-                if p['es_matriz']:
-                    full_desc[p['Color']][p['Talla']] -= p['Cantidad']
-                    supabase.table("productos").update({"stock": prod_db['stock']-p['Cantidad'], "descripcion": json.dumps(full_desc)}).eq("id", p['id']).execute()
-                    nombre_rep = f"{p['Producto']} ({p['Color']}-{p['Talla']})"
+    with tab_venta:
+        res = supabase.table("productos").select("*").gt("stock", 0).execute()
+        if res.data:
+            df_p = pd.DataFrame(res.data)
+            busq_v = st.text_input("🔍 Buscar producto...", key="v_busq")
+            if busq_v:
+                df_p = df_p[
+                    df_p['nombre'].str.contains(busq_v, case=False, na=False)
+                    | df_p['codigo'].str.contains(busq_v, case=False, na=False)
+                ]
+
+            if not df_p.empty:
+                sel_list = [f"{r['codigo']} - {r['nombre']}" for _, r in df_p.iterrows()]
+                sel = st.selectbox("Seleccionar Producto", sel_list, key="v_sel_prod")
+                item = df_p[df_p['codigo'] == sel.split(" - ")[0]].iloc[0]
+
+                c1, c2 = st.columns([1, 2])
+                with c1:
+                    f_url = item.get('foto_path')
+                    if f_url and str(f_url).startswith("http"):
+                        st.image(f_url, width=250)
+                    else:
+                        st.info("Sin imagen")
+                with c2:
+                    data_desc = cargar_json_seguro(item['descripcion'])
+                    matriz = {k: v for k, v in data_desc.items() if k != "_info_extra"}
+
+                    if matriz:
+                        v_col = st.selectbox("Color", list(matriz.keys()), key="v_col")
+                        v_tal = st.selectbox("Talla", list(matriz[v_col].keys()), key="v_tal")
+                        stock_v = matriz[v_col][v_tal]
+                        st.metric("Stock disponible", stock_v)
+                        v_cant = st.number_input("Cantidad", 1, max(1, int(stock_v)), key="v_cant_m")
+                    else:
+                        v_col, v_tal, v_cant = "N/A", "N/A", st.number_input("Cantidad", 1, max(1, int(item['stock'])), key="v_cant_s")
+
+                    v_pre = st.number_input("Precio ($)", value=float(item['precio_pub']), key="v_pre")
+                    sel_vendedor = st.selectbox("Vendedor", vendedores, key="v_vend")
+
+                    if st.button("➕ Añadir al carrito", use_container_width=True, key="v_add"):
+                        st.session_state.carrito.append({
+                            "temp_id": datetime.now().timestamp(),
+                            "id": item['id'],
+                            "Producto": item['nombre'],
+                            "Cantidad": v_cant,
+                            "Precio": v_pre,
+                            "Color": v_col,
+                            "Talla": v_tal,
+                            "Vendedor": sel_vendedor,
+                            "es_matriz": bool(matriz),
+                            "codigo": item['codigo'],
+                            "precio_inv": float(item['precio_inv'] or 0),
+                        })
+                        st.success("Añadido")
+
+        if st.session_state.carrito:
+            st.divider()
+            st.subheader("🛒 Resumen")
+            total_vta = sum(p['Precio'] * p['Cantidad'] for p in st.session_state.carrito)
+
+            for i, p in enumerate(st.session_state.carrito):
+                col_t, col_b = st.columns([5, 1])
+                col_t.write(f"**{p['Cantidad']}x {p['Producto']}** ({p['Color']}/{p['Talla']}) — `${p['Precio']*p['Cantidad']:,.2f}`")
+                if col_b.button("❌", key=f"del_v_{p['temp_id']}"):
+                    st.session_state.carrito.pop(i)
+                    st.rerun()
+
+            st.write(f"### Total: ${total_vta:,.2f}")
+
+            cp1, cp2 = st.columns(2)
+            with cp1:
+                estado_pago = st.selectbox(
+                    "Estado de pago",
+                    ["pagado", "parcial", "pendiente"],
+                    format_func=lambda x: {
+                        "pagado": "✅ Pagado completo",
+                        "parcial": "🟡 Pago parcial / Anticipo",
+                        "pendiente": "🔴 Fiado (paga después)",
+                    }[x],
+                    key="v_estado_pago",
+                )
+                cliente_nombre = st.text_input(
+                    "Nombre del cliente" + (" *" if estado_pago != "pagado" else " (opcional)"),
+                    key="v_cliente_nombre",
+                ).strip()
+            with cp2:
+                sel_metodo = st.selectbox("Pago", metodos, key="v_metodo_pago")
+                if estado_pago == "pagado":
+                    monto_pagado = float(total_vta)
+                    saldo_pendiente = 0.0
+                    st.caption(f"Cobro completo: **${total_vta:,.2f}**")
+                elif estado_pago == "parcial":
+                    monto_pagado = st.number_input(
+                        "¿Cuánto dejó hoy? ($)",
+                        min_value=0.0,
+                        max_value=float(total_vta),
+                        value=0.0,
+                        step=50.0,
+                        key="v_anticipo",
+                    )
+                    saldo_pendiente = round(float(total_vta) - float(monto_pagado), 2)
+                    st.warning(f"Queda a deber: **${saldo_pendiente:,.2f}**")
                 else:
-                    supabase.table("productos").update({"stock": prod_db['stock']-p['Cantidad']}).eq("id", p['id']).execute()
-                    nombre_rep = p['Producto']
-                
-                supabase.table("ventas").insert({
-                    "producto": nombre_rep, "codigo_prod": p['codigo'], "cantidad": p['Cantidad'],
-                    "precio_total": p['Precio']*p['Cantidad'], "ganancia": (p['Precio']-p['precio_inv'])*p['Cantidad'],
-                    "vendedor": p['Vendedor'], "metodo_pago": sel_metodo, "fecha_venta": datetime.now(ZONA_LOCAL).isoformat()
-                }).execute()
-            st.session_state.carrito = []; st.success("Venta Exitosa"); st.rerun()
+                    monto_pagado = 0.0
+                    saldo_pendiente = float(total_vta)
+                    st.error(f"Saldo pendiente total: **${saldo_pendiente:,.2f}**")
+
+            if st.button("🚀 FINALIZAR VENTA", type="primary", use_container_width=True, key="v_finalizar"):
+                if estado_pago != "pagado" and not cliente_nombre:
+                    st.error("Escribe el nombre del cliente para ventas parciales o fiadas.")
+                    st.stop()
+
+                ahora_iso = datetime.now(ZONA_LOCAL).isoformat()
+                hoy_str = datetime.now(ZONA_LOCAL).date().isoformat()
+                ids_ventas_creadas = []
+
+                for p in st.session_state.carrito:
+                    prod_db = supabase.table("productos").select("*").eq("id", p['id']).execute().data[0]
+                    full_desc = cargar_json_seguro(prod_db['descripcion'])
+                    if p['es_matriz']:
+                        full_desc[p['Color']][p['Talla']] = max(0, int(full_desc[p['Color']][p['Talla']]) - int(p['Cantidad']))
+                        supabase.table("productos").update({
+                            "stock": max(0, int(prod_db['stock']) - int(p['Cantidad'])),
+                            "descripcion": json.dumps(full_desc),
+                        }).eq("id", p['id']).execute()
+                        nombre_rep = f"{p['Producto']} ({p['Color']}-{p['Talla']})"
+                    else:
+                        supabase.table("productos").update({
+                            "stock": max(0, int(prod_db['stock']) - int(p['Cantidad'])),
+                        }).eq("id", p['id']).execute()
+                        nombre_rep = p['Producto']
+
+                    subtotal = round(float(p['Precio']) * int(p['Cantidad']), 2)
+                    proporcion = (subtotal / float(total_vta)) if total_vta > 0 else 1.0
+                    pagado_item = round(float(monto_pagado) * proporcion, 2)
+                    saldo_item = round(subtotal - pagado_item, 2)
+                    estado_item = "pagado" if saldo_item <= 0 else ("parcial" if pagado_item > 0 else "pendiente")
+
+                    res_v = supabase.table("ventas").insert({
+                        "producto": nombre_rep,
+                        "codigo_prod": p['codigo'],
+                        "cantidad": p['Cantidad'],
+                        "precio_total": subtotal,
+                        "ganancia": (p['Precio'] - p['precio_inv']) * p['Cantidad'],
+                        "vendedor": p['Vendedor'],
+                        "metodo_pago": sel_metodo,
+                        "fecha_venta": ahora_iso,
+                        "cliente": cliente_nombre or None,
+                        "estado_pago": estado_item,
+                        "monto_pagado": pagado_item,
+                        "saldo_pendiente": saldo_item,
+                    }).execute()
+
+                    if res_v.data:
+                        ids_ventas_creadas.append((res_v.data[0]["id"], pagado_item))
+
+                # Si hubo anticipo inicial en pago parcial, registra el abono por venta
+                if estado_pago == "parcial" and float(monto_pagado) > 0:
+                    for vid_creado, pagado_item in ids_ventas_creadas:
+                        if pagado_item > 0:
+                            supabase.table("abonos").insert({
+                                "venta_id": vid_creado,
+                                "monto": pagado_item,
+                                "metodo_pago": sel_metodo,
+                                "fecha": hoy_str,
+                                "notas": "Anticipo inicial al momento de la venta",
+                            }).execute()
+
+                st.session_state.carrito = []
+                st.success("Venta Exitosa")
+                st.rerun()
+
+    with tab_cobrar:
+        st.subheader("💳 Cuentas por Cobrar")
+        res_deb = (
+            supabase.table("ventas")
+            .select("*")
+            .gt("saldo_pendiente", 0)
+            .order("id", desc=True)
+            .execute()
+        )
+
+        if not res_deb.data:
+            st.success("🎉 No hay saldos pendientes por cobrar.")
+        else:
+            df_deb = pd.DataFrame(res_deb.data)
+            df_deb["saldo_pendiente"] = pd.to_numeric(df_deb["saldo_pendiente"], errors="coerce").fillna(0.0)
+            df_deb["monto_pagado"] = pd.to_numeric(df_deb["monto_pagado"], errors="coerce").fillna(0.0)
+
+            st.metric("Total por cobrar en la calle", f"${df_deb['saldo_pendiente'].sum():,.2f}")
+            st.divider()
+
+            for _, v in df_deb.iterrows():
+                vid = int(v["id"])
+                cliente_lbl = v.get("cliente") or "Sin nombre"
+                pagado_act = float(v["monto_pagado"])
+                saldo_act = float(v["saldo_pendiente"])
+                total_v = round(pagado_act + saldo_act, 2)
+
+                with st.expander(f"👤 {cliente_lbl}  |  Debe: ${saldo_act:,.2f}  |  {v.get('producto', 'Venta')} (#{vid})"):
+                    ca, cb, cc = st.columns(3)
+                    ca.metric("Total venta", f"${total_v:,.2f}")
+                    cb.metric("Abonado", f"${pagado_act:,.2f}")
+                    cc.metric("Resta", f"${saldo_act:,.2f}")
+
+                    st.write("**Registrar abono**")
+                    ab1, ab2, ab3 = st.columns([2, 2, 1.5])
+                    monto_ab = ab1.number_input(
+                        "Monto ($)",
+                        min_value=0.0,
+                        max_value=saldo_act,
+                        value=saldo_act,
+                        step=50.0,
+                        key=f"ab_monto_{vid}",
+                    )
+                    met_ab = ab2.selectbox("Método", metodos, key=f"ab_met_{vid}")
+                    nota_ab = st.text_input("Nota (opcional)", key=f"ab_nota_{vid}")
+
+                    if ab3.button("💵 Abonar", type="primary", use_container_width=True, key=f"ab_btn_{vid}"):
+                        if monto_ab <= 0:
+                            st.warning("El abono debe ser mayor a $0.")
+                        else:
+                            hoy_ab = datetime.now(ZONA_LOCAL).date().isoformat()
+                            nuevo_pagado = round(pagado_act + float(monto_ab), 2)
+                            nuevo_saldo = max(0.0, round(saldo_act - float(monto_ab), 2))
+                            nuevo_estado = "pagado" if nuevo_saldo <= 0 else "parcial"
+
+                            supabase.table("abonos").insert({
+                                "venta_id": vid,
+                                "monto": round(float(monto_ab), 2),
+                                "metodo_pago": met_ab,
+                                "fecha": hoy_ab,
+                                "notas": nota_ab.strip() or None,
+                            }).execute()
+
+                            supabase.table("ventas").update({
+                                "monto_pagado": nuevo_pagado,
+                                "saldo_pendiente": nuevo_saldo,
+                                "estado_pago": nuevo_estado,
+                            }).eq("id", vid).execute()
+
+                            st.success(f"Abono de ${monto_ab:,.2f} registrado. Saldo restante: ${nuevo_saldo:,.2f}")
+                            st.rerun()
+
+                    hist = (
+                        supabase.table("abonos")
+                        .select("fecha, monto, metodo_pago, notas")
+                        .eq("venta_id", vid)
+                        .order("id", desc=True)
+                        .execute()
+                    )
+                    if hist.data:
+                        st.caption("Historial de abonos:")
+                        st.dataframe(pd.DataFrame(hist.data), use_container_width=True, hide_index=True)
 
 # --- SECCIÓN: INVENTARIO ---
 elif menu == "Inventario":

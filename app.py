@@ -313,7 +313,7 @@ elif menu == "Inventario":
                         )
                     else:
                         c2.markdown(
-                            f"<div style='font-size:1.2rem; font-weight:700; margin-top:4px;'>"
+                            f"<div style='font-size:2.00rem; font-weight:700; margin-top:4px;'>"
                             f"💵 Venta: ${precio_venta:,.2f}</div>",
                             unsafe_allow_html=True,
                         )

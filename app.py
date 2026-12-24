@@ -57,6 +57,27 @@ def calcular_horas(fecha_str, hora_ini, hora_fin):
         dt_fin += timedelta(days=1)
     return round((dt_fin - dt_ini).total_seconds() / 3600, 2)
 
+def calcular_comisiones_df(df_ventas, pct_comision, base="ganancia"):
+    if df_ventas.empty:
+        return pd.DataFrame(columns=["Vendedor", "Ventas ($)", "Ganancia ($)", "Comisión ($)"])
+    df = df_ventas.copy()
+    df["vendedor_norm"] = df["vendedor"].fillna("SIN ASIGNAR").astype(str).str.strip().str.upper()
+    df["precio_total"] = pd.to_numeric(df["precio_total"], errors="coerce").fillna(0.0)
+    df["ganancia"] = pd.to_numeric(df["ganancia"], errors="coerce").fillna(0.0)
+
+    resumen = (
+        df.groupby("vendedor_norm", as_index=False)[["precio_total", "ganancia"]]
+        .sum()
+        .rename(columns={
+            "vendedor_norm": "Vendedor",
+            "precio_total": "Ventas ($)",
+            "ganancia": "Ganancia ($)",
+        })
+    )
+    columna_base = "Ganancia ($)" if base == "ganancia" else "Ventas ($)"
+    resumen["Comisión ($)"] = (resumen[columna_base] * (pct_comision / 100.0)).round(2)
+    return resumen.sort_values("Ventas ($)", ascending=False)
+
 # --- 3. MANEJO DE ESTADO DE SESIÓN ---
 if "auth" not in st.session_state: st.session_state.auth = False
 if "carrito" not in st.session_state: st.session_state.carrito = []
@@ -336,6 +357,22 @@ elif menu == "Reportes" and st.session_state.role == "admin":
         st.metric("Ganancia Neta", f"${df['ganancia'].sum():,.2f}")
         st.dataframe(df[["fecha_venta", "producto", "cantidad", "precio_total", "vendedor", "metodo_pago"]])
     else: st.warning("Sin ventas.")
+    
+    if res.data:
+        df = pd.DataFrame(res.data)
+        st.metric("Venta Bruta", f"${pd.to_numeric(df['precio_total'], errors='coerce').sum():,.2f}")
+        st.metric("Ganancia Neta", f"${pd.to_numeric(df['ganancia'], errors='coerce').sum():,.2f}")
+        st.dataframe(df[["fecha_venta", "producto", "cantidad", "precio_total", "vendedor", "metodo_pago"]], use_container_width=True, hide_index=True)
+
+        st.divider()
+        st.subheader("💸 Comisiones por Vendedor")
+        c1, c2 = st.columns(2)
+        base_com = c1.selectbox("Calcular comisión sobre", ["ganancia", "precio_total"], format_func=lambda x: "Ganancia neta" if x == "ganancia" else "Venta bruta", key="com_base")
+        pct_com = c2.number_input("Porcentaje de comisión (%)", min_value=0.0, max_value=100.0, value=5.0, step=0.5, key="com_pct")
+
+        df_com = calcular_comisiones_df(df, pct_com, base=base_com)
+        st.metric("Total Comisiones del Periodo", f"${df_com['Comisión ($)'].sum():,.2f}")
+        st.dataframe(df_com, use_container_width=True, hide_index=True)    
 
 # --- SECCION: ASISTENCIA ---
 elif menu == "Asistencia":

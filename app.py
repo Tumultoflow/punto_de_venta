@@ -305,7 +305,7 @@ elif menu == "Inventario":
                         margen = precio_venta - precio_costo
                         c2.markdown(
                             f"<div style='display:flex; flex-wrap:wrap; gap:12px; margin-top:4px; align-items:baseline;'>"
-                            f"<span style='font-size:1.18rem; font-weight:700;'>💵 Venta: ${precio_venta:,.2f}</span>"
+                            f"<span style='font-size:2.00rem; font-weight:700;'>💵 Venta: ${precio_venta:,.2f}</span>"
                             f"<span style='font-size:1.12rem; font-weight:600; opacity:0.92;'>🏷️ Costo: ${precio_costo:,.2f}</span>"
                             f"<span style='font-size:1.05rem; font-weight:600; opacity:0.85;'>📈 Margen: ${margen:,.2f}</span>"
                             f"</div>",

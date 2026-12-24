@@ -119,7 +119,7 @@ if menu == "Ventas":
     metodos = [m['valor'] for m in obtener_config("metodo_pago")] or ["EFECTIVO"]
     vendedores = [v['valor'] for v in obtener_config("vendedor")] or ["TIENDA"]
 
-    tab_venta, tab_cobrar = st.tabs(["🛒 Nueva Venta", "💳 Cuentas por Cobrar"])
+    tab_venta, tab_cobrar, tab_cambio = st.tabs(["🛒 Nueva Venta", "💳 Cuentas por Cobrar", "🔄 Cambios"])
 
     with tab_venta:
         res = supabase.table("productos").select("*").gt("stock", 0).execute()
@@ -308,7 +308,6 @@ if menu == "Ventas":
                     if res_v.data:
                         ids_ventas_creadas.append((res_v.data[0]["id"], pagado_item))
 
-                # Si hubo anticipo inicial en pago parcial, registra el abono por venta
                 if estado_pago == "parcial" and float(monto_pagado) > 0:
                     for vid_creado, pagado_item in ids_ventas_creadas:
                         if pagado_item > 0:
@@ -406,6 +405,167 @@ if menu == "Ventas":
                     if hist.data:
                         st.caption("Historial de abonos:")
                         st.dataframe(pd.DataFrame(hist.data), use_container_width=True, hide_index=True)
+
+    with tab_cambio:
+        st.subheader("🔄 Cambio de Producto")
+        res_hist_v = (
+            supabase.table("ventas")
+            .select("*")
+            .order("id", desc=True)
+            .limit(50)
+            .execute()
+        )
+        res_prods_c = supabase.table("productos").select("*").order("codigo").execute()
+
+        if not res_hist_v.data:
+            st.info("Aún no hay ventas registradas para hacer cambios.")
+        elif not res_prods_c.data:
+            st.warning("No hay productos en inventario.")
+        else:
+            opciones_v = {
+                f"#{v['id']} | {v.get('fecha_venta', '')[:10]} | {v.get('producto')} | ${float(v.get('precio_total') or 0):,.2f} ({v.get('cliente') or 'Público'})": v
+                for v in res_hist_v.data
+            }
+            lbl_v_sel = st.selectbox("1. Selecciona la venta a modificar", list(opciones_v.keys()), key="chg_v_sel")
+            v_orig = opciones_v[lbl_v_sel]
+
+            precio_orig_total = float(v_orig.get("precio_total") or 0)
+            cant_orig = int(v_orig.get("cantidad") or 1)
+            st.caption(
+                f"Venta actual: **{cant_orig}x {v_orig.get('producto')}** — "
+                f"Total: **${precio_orig_total:,.2f}** | "
+                f"Pagado: **${float(v_orig.get('monto_pagado') or 0):,.2f}** | "
+                f"Saldo: **${float(v_orig.get('saldo_pendiente') or 0):,.2f}**"
+            )
+
+            st.divider()
+
+            df_pc = pd.DataFrame(res_prods_c.data)
+            if "tipo" not in df_pc.columns:
+                df_pc["tipo"] = "producto"
+            else:
+                df_pc["tipo"] = df_pc["tipo"].fillna("producto")
+
+            busq_c = st.text_input("2. Buscar producto nuevo", key="chg_busq")
+            if busq_c:
+                df_pc = df_pc[
+                    df_pc["nombre"].str.contains(busq_c, case=False, na=False)
+                    | df_pc["codigo"].str.contains(busq_c, case=False, na=False)
+                ]
+
+            if not df_pc.empty:
+                sel_c_list = [f"{r['codigo']} - {r['nombre']}" for _, r in df_pc.iterrows()]
+                sel_c = st.selectbox("Producto nuevo", sel_c_list, key="chg_prod_nuevo")
+                cod_c_sel = sel_c.split(" - ")[0]
+                item_nuevo = df_pc[df_pc["codigo"] == cod_c_sel].iloc[0]
+                es_srv_nuevo = item_nuevo.get("tipo") == "servicio"
+
+                data_desc_n = cargar_json_seguro(item_nuevo["descripcion"])
+                matriz_n = {k: v for k, v in data_desc_n.items() if k != "_info_extra"}
+
+                cc1, cc2 = st.columns(2)
+                with cc1:
+                    if not es_srv_nuevo and matriz_n:
+                        n_col = st.selectbox("Color nuevo", list(matriz_n.keys()), key="chg_col")
+                        n_tal = st.selectbox("Talla nueva", list(matriz_n[n_col].keys()), key="chg_tal")
+                        stock_n = int(matriz_n[n_col][n_tal])
+                        st.caption(f"Stock disponible: **{stock_n}**")
+                        n_cant = st.number_input("Cantidad nueva", min_value=1, max_value=max(1, stock_n), value=min(cant_orig, max(1, stock_n)), key="chg_cant")
+                    else:
+                        n_col, n_tal = "N/A", "N/A"
+                        n_cant = st.number_input("Cantidad nueva", min_value=1, value=cant_orig, key="chg_cant_s")
+
+                with cc2:
+                    n_pre = st.number_input("Precio unitario nuevo ($)", value=float(item_nuevo["precio_pub"] or 0), key="chg_pre")
+                    met_dif = st.selectbox("Método de pago (si hay diferencia)", metodos, key="chg_met")
+                    nota_chg = st.text_input("Motivo del cambio (opcional)", placeholder="Ej. Cambio de talla M a G", key="chg_nota").strip()
+
+                nuevo_total = round(float(n_pre) * int(n_cant), 2)
+                diferencia = round(nuevo_total - precio_orig_total, 2)
+
+                if diferencia > 0:
+                    st.warning(f"Diferencia a **cobrar** al cliente: **+${diferencia:,.2f}**")
+                    cobrando_hoy = st.checkbox("El cliente paga la diferencia ahora mismo", value=True, key="chg_paga_dif")
+                elif diferencia < 0:
+                    st.info(f"Saldo **a favor** del cliente: **${abs(diferencia):,.2f}** (reembolso o descuento)")
+                    cobrando_hoy = False
+                else:
+                    st.success("Sin diferencia de precio (**$0.00**)")
+                    cobrando_hoy = False
+
+                devolver_stock_orig = st.checkbox("Regresar al inventario la prenda devuelta", value=True, key="chg_dev_stk")
+
+                if st.button("🔄 APLICAR CAMBIO", type="primary", use_container_width=True, key="chg_btn"):
+                    if devolver_stock_orig and v_orig.get("codigo_prod"):
+                        res_orig_p = supabase.table("productos").select("*").eq("codigo", v_orig["codigo_prod"]).limit(1).execute()
+                        if res_orig_p.data:
+                            po = res_orig_p.data[0]
+                            if po.get("tipo") != "servicio":
+                                desc_o = cargar_json_seguro(po["descripcion"])
+                                prod_txt = str(v_orig.get("producto") or "")
+                                if "(" in prod_txt and "-" in prod_txt and ")" in prod_txt:
+                                    dentro = prod_txt.rsplit("(", 1)[1].split(")", 1)[0]
+                                    if "-" in dentro:
+                                        col_o, tal_o = dentro.split("-", 1)
+                                        if col_o in desc_o and tal_o in desc_o[col_o]:
+                                            desc_o[col_o][tal_o] = int(desc_o[col_o][tal_o]) + cant_orig
+                                supabase.table("productos").update({
+                                    "stock": int(po["stock"]) + cant_orig,
+                                    "descripcion": json.dumps(desc_o),
+                                }).eq("id", po["id"]).execute()
+
+                    if not es_srv_nuevo:
+                        pn_db = supabase.table("productos").select("*").eq("id", int(item_nuevo["id"])).execute().data[0]
+                        desc_n = cargar_json_seguro(pn_db["descripcion"])
+                        if matriz_n:
+                            desc_n[n_col][n_tal] = max(0, int(desc_n[n_col][n_tal]) - int(n_cant))
+                            supabase.table("productos").update({
+                                "stock": max(0, int(pn_db["stock"]) - int(n_cant)),
+                                "descripcion": json.dumps(desc_n),
+                            }).eq("id", pn_db["id"]).execute()
+                            nombre_nuevo_rep = f"{item_nuevo['nombre']} ({n_col}-{n_tal})"
+                        else:
+                            supabase.table("productos").update({
+                                "stock": max(0, int(pn_db["stock"]) - int(n_cant)),
+                            }).eq("id", pn_db["id"]).execute()
+                            nombre_nuevo_rep = item_nuevo["nombre"]
+                    else:
+                        nombre_nuevo_rep = f"[SERVICIO] {item_nuevo['nombre']}"
+
+                    pagado_prev = float(v_orig.get("monto_pagado") or precio_orig_total)
+                    if diferencia > 0 and cobrando_hoy:
+                        nuevo_pagado = round(pagado_prev + diferencia, 2)
+                    elif diferencia < 0:
+                        nuevo_pagado = min(pagado_prev, nuevo_total)
+                    else:
+                        nuevo_pagado = pagado_prev
+
+                    nuevo_saldo = max(0.0, round(nuevo_total - nuevo_pagado, 2))
+                    nuevo_estado = "pagado" if nuevo_saldo <= 0 else ("parcial" if nuevo_pagado > 0 else "pendiente")
+                    nueva_ganancia = round((float(n_pre) - float(item_nuevo.get("precio_inv") or 0)) * int(n_cant), 2)
+
+                    supabase.table("ventas").update({
+                        "producto": f"{nombre_nuevo_rep} [CAMBIO]",
+                        "codigo_prod": item_nuevo["codigo"],
+                        "cantidad": int(n_cant),
+                        "precio_total": nuevo_total,
+                        "ganancia": nueva_ganancia,
+                        "monto_pagado": nuevo_pagado,
+                        "saldo_pendiente": nuevo_saldo,
+                        "estado_pago": nuevo_estado,
+                    }).eq("id", int(v_orig["id"])).execute()
+
+                    if diferencia > 0 and cobrando_hoy:
+                        supabase.table("abonos").insert({
+                            "venta_id": int(v_orig["id"]),
+                            "monto": diferencia,
+                            "metodo_pago": met_dif,
+                            "fecha": datetime.now(ZONA_LOCAL).date().isoformat(),
+                            "notas": f"Diferencia por cambio. {nota_chg}".strip(),
+                        }).execute()
+
+                    st.success(f"✅ Cambio aplicado en la venta #{v_orig['id']}.")
+                    st.rerun()
 
 # --- SECCIÓN: INVENTARIO ---
 elif menu == "Inventario":

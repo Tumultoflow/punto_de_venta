@@ -284,12 +284,12 @@ elif menu == "Inventario":
                         | df_i['codigo'].str.contains(busq_i, case=False, na=False)
                     ]
                 for _, r in df_i.iterrows():
-                    c1, c2, c3, c4 = st.columns([1.1, 4.2, 0.55, 0.55])
-                    
+                    c1, c2, c3, c4 = st.columns([1.6, 3.7, 0.55, 0.55])
+
                     # --- FIX: VALIDACIÓN DE IMAGEN REFORZADA ---
                     img_path = r.get('foto_path')
                     if img_path and str(img_path).startswith("http"):
-                        c1.image(img_path, width=88)
+                        c1.image(img_path, width=140)
                     else:
                         c1.write("🚫")
                     

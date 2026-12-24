@@ -388,10 +388,7 @@ elif menu == "Asistencia":
     with tab_reg:
         c1, c2 = st.columns(2)
         with c1:
-            if st.session_state.role == "admin":
-                trabajador = st.selectbox("Trabajador", lista_trabajadores, key="asist_trab")
-            else:
-                trabajador = st.text_input("Tu nombre / usuario", value=st.session_state.role, key="asist_trab_eq")
+            trabajador = st.selectbox("Trabajador", lista_trabajadores, key="asist_trab")
             fecha_reg = st.date_input("Fecha", value=hoy_local, key="asist_fecha")
         with c2:
             hora_ent = st.time_input("Horario de inicio", value=ahora_local, key="asist_ini")

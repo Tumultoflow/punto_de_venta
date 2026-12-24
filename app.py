@@ -451,24 +451,25 @@ elif menu == "Asistencia":
                 df_dia = df_dia[df_dia["trabajador"] == trabajador.strip().upper()]
             st.dataframe(
                 df_dia[["id", "trabajador", "fecha", "hora_entrada", "hora_salida", "horas_trabajadas", "notas"]],
-                if st.session_state.role == "admin" and res_dia.data:
-            st.caption("Administración: eliminar registro de asistencia")
-            opciones_borrar = {
-                f"#{r['id']} | {r['trabajador']} | {r['fecha']} ({r['hora_entrada']} - {r.get('hora_salida') or 'abierto'})": r["id"]
-                for r in res_dia.data
-            }
-            col_sel, col_btn = st.columns([3, 1])
-            etiqueta_sel = col_sel.selectbox("Registro a eliminar", list(opciones_borrar.keys()), key="del_asist_sel")
-            confirmar_del = st.checkbox("Confirmar eliminación permanente", key="del_asist_chk")
-
-            if col_btn.button("🗑️ Eliminar", use_container_width=True, disabled=not confirmar_del):
-                reg_borrar_id = opciones_borrar[etiqueta_sel]
-                supabase.table("asistencia").delete().eq("id", reg_borrar_id).execute()
-                st.success(f"Registro #{reg_borrar_id} eliminado.")
-                st.rerun()
                 use_container_width=True,
                 hide_index=True,
             )
+
+            if st.session_state.role == "admin":
+                st.caption("Administración: eliminar registro de asistencia")
+                opciones_borrar = {
+                    f"#{r['id']} | {r['trabajador']} | {r['fecha']} ({r['hora_entrada']} - {r.get('hora_salida') or 'abierto'})": r["id"]
+                    for r in res_dia.data
+                }
+                col_sel, col_btn = st.columns([3, 1])
+                etiqueta_sel = col_sel.selectbox("Registro a eliminar", list(opciones_borrar.keys()), key="del_asist_sel")
+                confirmar_del = st.checkbox("Confirmar eliminación permanente", key="del_asist_chk")
+
+                if col_btn.button("🗑️ Eliminar", use_container_width=True, disabled=not confirmar_del):
+                    reg_borrar_id = opciones_borrar[etiqueta_sel]
+                    supabase.table("asistencia").delete().eq("id", reg_borrar_id).execute()
+                    st.success(f"Registro #{reg_borrar_id} eliminado.")
+                    st.rerun()
         else:
             st.info("Sin registros para la fecha seleccionada.")
 

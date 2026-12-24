@@ -194,7 +194,7 @@ if menu == "Ventas":
                 }).execute()
             st.session_state.carrito = []; st.success("Venta Exitosa"); st.rerun()
 
-# --- SECCIÓN: INVENTARIO ---
+## --- SECCIÓN: INVENTARIO ---
 elif menu == "Inventario":
     if st.session_state.edit_id:
         st.header("✏️ Editor Maestro")
@@ -269,10 +269,20 @@ elif menu == "Inventario":
 
         with tabs[0]:
             busq_i = st.text_input("🔍 Filtrar...")
-            res_i = supabase.table("productos").select("*").order("codigo").execute()
+            es_admin = st.session_state.role == "admin"
+            columnas_inv = (
+                "id, codigo, nombre, categoria, subcategoria, stock, precio_pub, precio_inv, descripcion, foto_path"
+                if es_admin
+                else "id, codigo, nombre, categoria, subcategoria, stock, precio_pub, descripcion, foto_path"
+            )
+            res_i = supabase.table("productos").select(columnas_inv).order("codigo").execute()
             if res_i.data:
                 df_i = pd.DataFrame(res_i.data)
-                if busq_i: df_i = df_i[df_i['nombre'].str.contains(busq_i, case=False) | df_i['codigo'].str.contains(busq_i, case=False)]
+                if busq_i:
+                    df_i = df_i[
+                        df_i['nombre'].str.contains(busq_i, case=False, na=False)
+                        | df_i['codigo'].str.contains(busq_i, case=False, na=False)
+                    ]
                 for _, r in df_i.iterrows():
                     c1, c2, c3, c4 = st.columns([1, 4, 0.5, 0.5])
                     
@@ -280,17 +290,29 @@ elif menu == "Inventario":
                     img_path = r.get('foto_path')
                     if img_path and str(img_path).startswith("http"):
                         c1.image(img_path, width=80)
-                    else: c1.write("🚫")
+                    else:
+                        c1.write("🚫")
                     
+                    precio_venta = float(r.get('precio_pub') or 0)
                     c2.write(f"**{r['codigo']}** - {r['nombre']}")
                     c2.caption(f"Stock: {r['stock']} | {r['categoria']} > {r['subcategoria']}")
-                    if st.session_state.role == "admin":
+                    if es_admin:
+                        precio_costo = float(r.get('precio_inv') or 0)
+                        margen = precio_venta - precio_costo
+                        c2.markdown(
+                            f"💵 Venta: **${precio_venta:,.2f}** · 🏷️ Costo: **${precio_costo:,.2f}** · 📈 Margen: **${margen:,.2f}**"
+                        )
+                    else:
+                        c2.markdown(f"💵 Venta: **${precio_venta:,.2f}**")
+
+                    if es_admin:
                         if c3.button("✏️", key=f"e_{r['id']}"):
                             st.session_state.temp_matriz = cargar_json_seguro(r['descripcion'])
                             st.session_state.edit_id = r['id']
                             st.rerun()
                         if c4.button("🗑️", key=f"d_{r['id']}"):
-                            supabase.table("productos").delete().eq("id", r['id']).execute(); st.rerun()
+                            supabase.table("productos").delete().eq("id", r['id']).execute()
+                            st.rerun()
                     st.divider()
 
         with tabs[1]:

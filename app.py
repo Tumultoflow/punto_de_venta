@@ -125,7 +125,12 @@ if menu == "Ventas":
         res = supabase.table("productos").select("*").gt("stock", 0).execute()
         if res.data:
             df_p = pd.DataFrame(res.data)
-            busq_v = st.text_input("🔍 Buscar producto...", key="v_busq")
+            if "tipo" not in df_p.columns:
+                df_p["tipo"] = "producto"
+            else:
+                df_p["tipo"] = df_p["tipo"].fillna("producto")
+
+            busq_v = st.text_input("🔍 Buscar producto o servicio...", key="v_busq")
             if busq_v:
                 df_p = df_p[
                     df_p['nombre'].str.contains(busq_v, case=False, na=False)
@@ -133,9 +138,14 @@ if menu == "Ventas":
                 ]
 
             if not df_p.empty:
-                sel_list = [f"{r['codigo']} - {r['nombre']}" for _, r in df_p.iterrows()]
-                sel = st.selectbox("Seleccionar Producto", sel_list, key="v_sel_prod")
-                item = df_p[df_p['codigo'] == sel.split(" - ")[0]].iloc[0]
+                sel_list = [
+                    f"{'✨ ' if r.get('tipo') == 'servicio' else ''}{r['codigo']} - {r['nombre']}"
+                    for _, r in df_p.iterrows()
+                ]
+                sel = st.selectbox("Seleccionar Producto o Servicio", sel_list, key="v_sel_prod")
+                codigo_sel = sel.replace("✨ ", "").split(" - ")[0]
+                item = df_p[df_p['codigo'] == codigo_sel].iloc[0]
+                es_servicio = item.get("tipo") == "servicio"
 
                 c1, c2 = st.columns([1, 2])
                 with c1:
@@ -143,12 +153,22 @@ if menu == "Ventas":
                     if f_url and str(f_url).startswith("http"):
                         st.image(f_url, width=250)
                     else:
-                        st.info("Sin imagen")
+                        st.info("✨ Servicio sin imagen" if es_servicio else "Sin imagen")
                 with c2:
                     data_desc = cargar_json_seguro(item['descripcion'])
                     matriz = {k: v for k, v in data_desc.items() if k != "_info_extra"}
+                    nota_pers = ""
 
-                    if matriz:
+                    if es_servicio:
+                        st.info("✨ **Servicio / Personalización** (no descuenta stock)")
+                        v_col, v_tal = "SERVICIO", "N/A"
+                        v_cant = st.number_input("Cantidad", min_value=1, value=1, step=1, key="v_cant_srv")
+                        nota_pers = st.text_input(
+                            "Detalles de personalización (opcional)",
+                            placeholder="Ej. Vinil dorado frente, nombre en espalda...",
+                            key="v_nota_pers",
+                        ).strip()
+                    elif matriz:
                         v_col = st.selectbox("Color", list(matriz.keys()), key="v_col")
                         v_tal = st.selectbox("Talla", list(matriz[v_col].keys()), key="v_tal")
                         stock_v = matriz[v_col][v_tal]
@@ -157,7 +177,7 @@ if menu == "Ventas":
                     else:
                         v_col, v_tal, v_cant = "N/A", "N/A", st.number_input("Cantidad", 1, max(1, int(item['stock'])), key="v_cant_s")
 
-                    v_pre = st.number_input("Precio ($)", value=float(item['precio_pub']), key="v_pre")
+                    v_pre = st.number_input("Precio ($)", value=float(item['precio_pub'] or 0), key="v_pre")
                     sel_vendedor = st.selectbox("Vendedor", vendedores, key="v_vend")
 
                     if st.button("➕ Añadir al carrito", use_container_width=True, key="v_add"):
@@ -170,7 +190,9 @@ if menu == "Ventas":
                             "Color": v_col,
                             "Talla": v_tal,
                             "Vendedor": sel_vendedor,
-                            "es_matriz": bool(matriz),
+                            "es_matriz": bool(matriz) and not es_servicio,
+                            "es_servicio": es_servicio,
+                            "nota_pers": nota_pers,
                             "codigo": item['codigo'],
                             "precio_inv": float(item['precio_inv'] or 0),
                         })
@@ -183,7 +205,11 @@ if menu == "Ventas":
 
             for i, p in enumerate(st.session_state.carrito):
                 col_t, col_b = st.columns([5, 1])
-                col_t.write(f"**{p['Cantidad']}x {p['Producto']}** ({p['Color']}/{p['Talla']}) — `${p['Precio']*p['Cantidad']:,.2f}`")
+                if p.get("es_servicio"):
+                    detalle = f"✨ Servicio{': ' + p['nota_pers'] if p.get('nota_pers') else ''}"
+                else:
+                    detalle = f"{p['Color']}/{p['Talla']}"
+                col_t.write(f"**{p['Cantidad']}x {p['Producto']}** ({detalle}) — `${p['Precio']*p['Cantidad']:,.2f}`")
                 if col_b.button("❌", key=f"del_v_{p['temp_id']}"):
                     st.session_state.carrito.pop(i)
                     st.rerun()
@@ -238,20 +264,25 @@ if menu == "Ventas":
                 ids_ventas_creadas = []
 
                 for p in st.session_state.carrito:
-                    prod_db = supabase.table("productos").select("*").eq("id", p['id']).execute().data[0]
-                    full_desc = cargar_json_seguro(prod_db['descripcion'])
-                    if p['es_matriz']:
-                        full_desc[p['Color']][p['Talla']] = max(0, int(full_desc[p['Color']][p['Talla']]) - int(p['Cantidad']))
-                        supabase.table("productos").update({
-                            "stock": max(0, int(prod_db['stock']) - int(p['Cantidad'])),
-                            "descripcion": json.dumps(full_desc),
-                        }).eq("id", p['id']).execute()
-                        nombre_rep = f"{p['Producto']} ({p['Color']}-{p['Talla']})"
+                    if p.get("es_servicio"):
+                        nombre_rep = f"[SERVICIO] {p['Producto']}"
+                        if p.get("nota_pers"):
+                            nombre_rep += f" — {p['nota_pers']}"
                     else:
-                        supabase.table("productos").update({
-                            "stock": max(0, int(prod_db['stock']) - int(p['Cantidad'])),
-                        }).eq("id", p['id']).execute()
-                        nombre_rep = p['Producto']
+                        prod_db = supabase.table("productos").select("*").eq("id", p['id']).execute().data[0]
+                        full_desc = cargar_json_seguro(prod_db['descripcion'])
+                        if p['es_matriz']:
+                            full_desc[p['Color']][p['Talla']] = max(0, int(full_desc[p['Color']][p['Talla']]) - int(p['Cantidad']))
+                            supabase.table("productos").update({
+                                "stock": max(0, int(prod_db['stock']) - int(p['Cantidad'])),
+                                "descripcion": json.dumps(full_desc),
+                            }).eq("id", p['id']).execute()
+                            nombre_rep = f"{p['Producto']} ({p['Color']}-{p['Talla']})"
+                        else:
+                            supabase.table("productos").update({
+                                "stock": max(0, int(prod_db['stock']) - int(p['Cantidad'])),
+                            }).eq("id", p['id']).execute()
+                            nombre_rep = p['Producto']
 
                     subtotal = round(float(p['Precio']) * int(p['Cantidad']), 2)
                     proporcion = (subtotal / float(total_vta)) if total_vta > 0 else 1.0
@@ -381,170 +412,231 @@ elif menu == "Inventario":
     if st.session_state.edit_id:
         st.header("✏️ Editor Maestro")
         p = supabase.table("productos").select("*").eq("id", st.session_state.edit_id).execute().data[0]
-        
+        es_servicio_ed = p.get("tipo") == "servicio"
+
         cats_opc = [c['valor'] for c in obtener_config("categoria")] or ["GENERAL"]
         subs_opc = [s['valor'] for s in obtener_config("subcategoria")] or ["GENERAL"]
-        
+
         ce1, ce2 = st.columns(2)
         with ce1:
+            e_tipo = st.selectbox(
+                "Tipo",
+                ["producto", "servicio"],
+                index=1 if es_servicio_ed else 0,
+                format_func=lambda x: "📦 Producto físico" if x == "producto" else "✨ Servicio / Personalización",
+                key="ed_tipo",
+            )
             e_cat = st.selectbox("Categoría", cats_opc, index=cats_opc.index(p['categoria']) if p['categoria'] in cats_opc else 0, key="ed_cat")
             e_sub = st.selectbox("Subcategoría", subs_opc, index=subs_opc.index(p['subcategoria']) if p['subcategoria'] in subs_opc else 0, key="ed_sub")
             e_sku = st.text_input("Código", p['codigo'], key="ed_sku")
             e_nom = st.text_input("Nombre", p['nombre'], key="ed_nom")
-            e_pub = st.number_input("Precio Venta", value=float(p['precio_pub']), key="ed_pub")
-            e_inv = st.number_input("Precio Costo", value=float(p['precio_inv']), key="ed_inv")
-            e_desc = st.text_area("Notas", value=st.session_state.temp_matriz.get("_info_extra", ""), key="ed_desc")
+            e_pub = st.number_input("Precio Venta", value=float(p['precio_pub'] or 0), key="ed_pub")
+            e_inv = st.number_input("Precio Costo", value=float(p['precio_inv'] or 0), key="ed_inv")
+            e_desc = st.text_area("Notas / Detalles del servicio o producto", value=st.session_state.temp_matriz.get("_info_extra", ""), key="ed_desc")
             e_foto = st.file_uploader("Cambiar Foto", type=["jpg","png","jpeg"], key="ed_foto")
-        
-        with ce2:
-            st.write("**Variantes Existentes (Edita la cantidad directo)**")
-            for cn, tallas in list(st.session_state.temp_matriz.items()):
-                if cn != "_info_extra":
-                    for tn, qs in list(tallas.items()):
-                        r1, r2, r3 = st.columns([2.5, 1.5, 0.7])
-                        r1.write(f"🔹 **{cn}** | {tn}")
-                        nuevo_stock = r2.number_input(
-                            "Stock",
-                            min_value=0,
-                            value=int(qs),
-                            step=1,
-                            key=f"stk_{st.session_state.edit_id}_{cn}_{tn}",
-                            label_visibility="collapsed"
-                        )
-                        st.session_state.temp_matriz[cn][tn] = int(nuevo_stock)
-                        if r3.button("🗑️", key=f"del_{cn}_{tn}"):
-                            del st.session_state.temp_matriz[cn][tn]
-                            if not st.session_state.temp_matriz[cn]:
-                                del st.session_state.temp_matriz[cn]
-                            st.rerun()
 
-            st.divider()
-            st.write("**➕ Agregar nueva variante**")
-            ex_c = st.text_input("Color", key="v_c_ed").upper().strip()
-            ex_t = st.text_input("Talla", key="v_t_ed").upper().strip()
-            ex_s = st.number_input("Stock", 0, key="v_s_ed")
-            if st.button("➕ Añadir / Sobrescribir Variante", key="btn_v_ed"):
-                if ex_c and ex_t:
-                    st.session_state.temp_matriz.setdefault(ex_c, {})[ex_t] = int(ex_s)
-                    st.rerun()
+        with ce2:
+            if e_tipo == "producto":
+                st.write("**Variantes Existentes (Edita la cantidad directo)**")
+                for cn, tallas in list(st.session_state.temp_matriz.items()):
+                    if cn != "_info_extra":
+                        for tn, qs in list(tallas.items()):
+                            r1, r2, r3 = st.columns([2.5, 1.5, 0.7])
+                            r1.write(f"🔹 **{cn}** | {tn}")
+                            nuevo_stock = r2.number_input(
+                                "Stock",
+                                min_value=0,
+                                value=int(qs),
+                                step=1,
+                                key=f"stk_{st.session_state.edit_id}_{cn}_{tn}",
+                                label_visibility="collapsed"
+                            )
+                            st.session_state.temp_matriz[cn][tn] = int(nuevo_stock)
+                            if r3.button("🗑️", key=f"del_{cn}_{tn}"):
+                                del st.session_state.temp_matriz[cn][tn]
+                                if not st.session_state.temp_matriz[cn]:
+                                    del st.session_state.temp_matriz[cn]
+                                st.rerun()
+
+                st.divider()
+                st.write("**➕ Agregar nueva variante**")
+                ex_c = st.text_input("Color", key="v_c_ed").upper().strip()
+                ex_t = st.text_input("Talla", key="v_t_ed").upper().strip()
+                ex_s = st.number_input("Stock", 0, key="v_s_ed")
+                if st.button("➕ Añadir / Sobrescribir Variante", key="btn_v_ed"):
+                    if ex_c and ex_t:
+                        st.session_state.temp_matriz.setdefault(ex_c, {})[ex_t] = int(ex_s)
+                        st.rerun()
+            else:
+                st.info("✨ **Modo Servicio:** No requiere stock, colores ni tallas. Siempre estará disponible en Punto de Venta.")
 
         if st.button("💾 GUARDAR CAMBIOS", type="primary", use_container_width=True):
             url = subir_imagen_supabase(e_foto, e_sku) or p['foto_path']
-            st.session_state.temp_matriz["_info_extra"] = e_desc
-            v_val = {k: v for k, v in st.session_state.temp_matriz.items() if k != "_info_extra"}
-            total_e = sum(int(q) for c, t in v_val.items() for q in t.values())
-            
+            if e_tipo == "servicio":
+                matriz_guardar = {"_info_extra": e_desc}
+                total_e = 999999  # Stock ilimitado lógico para servicios
+            else:
+                st.session_state.temp_matriz["_info_extra"] = e_desc
+                matriz_guardar = st.session_state.temp_matriz
+                v_val = {k: v for k, v in matriz_guardar.items() if k != "_info_extra"}
+                total_e = sum(int(q) for c, t in v_val.items() for q in t.values())
+
             supabase.table("productos").update({
+                "tipo": e_tipo,
                 "codigo": e_sku, "nombre": e_nom, "categoria": e_cat, "subcategoria": e_sub,
-                "precio_pub": e_pub, "precio_inv": e_inv, "stock": total_e, 
-                "descripcion": json.dumps(st.session_state.temp_matriz), "foto_path": url
+                "precio_pub": e_pub, "precio_inv": e_inv, "stock": total_e,
+                "descripcion": json.dumps(matriz_guardar), "foto_path": url
             }).eq("id", st.session_state.edit_id).execute()
-            
+
             st.session_state.edit_id, st.session_state.temp_matriz = None, {}
             st.success("✅ Cambios aplicados")
             st.rerun()
 
     else:
-        st.header("📦 Inventario")
-        t_opc = ["📋 Lista", "🆕 Nuevo"]
-        tabs = st.tabs(t_opc)
+        st.header("📦 Inventario y Servicios")
+        es_admin = st.session_state.role == "admin"
+        columnas_inv = (
+            "id, tipo, codigo, nombre, categoria, subcategoria, stock, precio_pub, precio_inv, descripcion, foto_path"
+            if es_admin
+            else "id, tipo, codigo, nombre, categoria, subcategoria, stock, precio_pub, descripcion, foto_path"
+        )
+        res_i = supabase.table("productos").select(columnas_inv).order("codigo").execute()
+        df_all = pd.DataFrame(res_i.data) if res_i.data else pd.DataFrame()
+        if not df_all.empty and "tipo" not in df_all.columns:
+            df_all["tipo"] = "producto"
+        elif not df_all.empty:
+            df_all["tipo"] = df_all["tipo"].fillna("producto")
 
-        with tabs[0]:
-            busq_i = st.text_input("🔍 Filtrar...")
-            es_admin = st.session_state.role == "admin"
-            columnas_inv = (
-                "id, codigo, nombre, categoria, subcategoria, stock, precio_pub, precio_inv, descripcion, foto_path"
-                if es_admin
-                else "id, codigo, nombre, categoria, subcategoria, stock, precio_pub, descripcion, foto_path"
-            )
-            res_i = supabase.table("productos").select(columnas_inv).order("codigo").execute()
-            if res_i.data:
-                df_i = pd.DataFrame(res_i.data)
-                if busq_i:
-                    df_i = df_i[
-                        df_i['nombre'].str.contains(busq_i, case=False, na=False)
-                        | df_i['codigo'].str.contains(busq_i, case=False, na=False)
-                    ]
-                for _, r in df_i.iterrows():
-                    c1, c2, c3, c4 = st.columns([1.6, 3.7, 0.55, 0.55])
+        tab_prod, tab_serv, tab_nuevo = st.tabs(["📋 Productos", "✨ Servicios", "🆕 Nuevo"])
 
-                    # --- FIX: VALIDACIÓN DE IMAGEN REFORZADA ---
-                    img_path = r.get('foto_path')
-                    if img_path and str(img_path).startswith("http"):
-                        c1.image(img_path, width=140)
-                    else:
-                        c1.write("🚫")
-                    
-                    precio_venta = float(r.get('precio_pub') or 0)
+        def mostrar_tarjetas(df_sub, es_servicio=False):
+            if df_sub.empty:
+                st.info("No hay registros en esta sección.")
+                return
+            for _, r in df_sub.iterrows():
+                c1, c2, c3, c4 = st.columns([1.4, 3.8, 0.55, 0.55])
+                img_path = r.get('foto_path')
+                if img_path and str(img_path).startswith("http"):
+                    c1.image(img_path, width=120)
+                else:
+                    c1.write("✨" if es_servicio else "🚫")
+
+                precio_venta = float(r.get('precio_pub') or 0)
+                c2.markdown(
+                    f"<div style='font-size:1.25rem; font-weight:700; line-height:1.25; margin-bottom:2px;'>"
+                    f"{r['codigo']} - {r['nombre']}</div>",
+                    unsafe_allow_html=True,
+                )
+                sub_txt = f"Servicio | {r['categoria']} > {r['subcategoria']}" if es_servicio else f"Stock: {r['stock']} | {r['categoria']} > {r['subcategoria']}"
+                c2.caption(sub_txt)
+
+                if es_admin:
+                    precio_costo = float(r.get('precio_inv') or 0)
+                    margen = precio_venta - precio_costo
                     c2.markdown(
-                        f"<div style='font-size:1.25rem; font-weight:700; line-height:1.25; margin-bottom:2px;'>"
-                        f"{r['codigo']} - {r['nombre']}</div>",
+                        f"<div style='display:flex; flex-wrap:wrap; gap:12px; margin-top:4px; align-items:baseline;'>"
+                        f"<span style='font-size:1.18rem; font-weight:700;'>💵 Venta: ${precio_venta:,.2f}</span>"
+                        f"<span style='font-size:1.12rem; font-weight:600; opacity:0.92;'>🏷️ Costo: ${precio_costo:,.2f}</span>"
+                        f"<span style='font-size:1.05rem; font-weight:600; opacity:0.85;'>📈 Margen: ${margen:,.2f}</span>"
+                        f"</div>",
                         unsafe_allow_html=True,
                     )
-                    c2.caption(f"Stock: {r['stock']} | {r['categoria']} > {r['subcategoria']}")
-                    if es_admin:
-                        precio_costo = float(r.get('precio_inv') or 0)
-                        margen = precio_venta - precio_costo
-                        c2.markdown(
-                            f"<div style='display:flex; flex-wrap:wrap; gap:12px; margin-top:4px; align-items:baseline;'>"
-                            f"<span style='font-size:2.00rem; font-weight:700;'>💵 Venta: ${precio_venta:,.2f}</span>"
-                            f"<span style='font-size:1.12rem; font-weight:600; opacity:0.92;'>🏷️ Costo: ${precio_costo:,.2f}</span>"
-                            f"<span style='font-size:1.05rem; font-weight:600; opacity:0.85;'>📈 Margen: ${margen:,.2f}</span>"
-                            f"</div>",
-                            unsafe_allow_html=True,
-                        )
-                    else:
-                        c2.markdown(
-                            f"<div style='font-size:2.00rem; font-weight:700; margin-top:4px;'>"
-                            f"💵 Venta: ${precio_venta:,.2f}</div>",
-                            unsafe_allow_html=True,
-                        )
+                else:
+                    c2.markdown(
+                        f"<div style='font-size:1.2rem; font-weight:700; margin-top:4px;'>"
+                        f"💵 Venta: ${precio_venta:,.2f}</div>",
+                        unsafe_allow_html=True,
+                    )
 
-                    if es_admin:
-                        if c3.button("✏️", key=f"e_{r['id']}"):
-                            st.session_state.temp_matriz = cargar_json_seguro(r['descripcion'])
-                            st.session_state.edit_id = r['id']
-                            st.rerun()
-                        if c4.button("🗑️", key=f"d_{r['id']}"):
-                            supabase.table("productos").delete().eq("id", r['id']).execute()
-                            st.rerun()
-                    st.divider()
+                if es_admin:
+                    if c3.button("✏️", key=f"e_{r['id']}"):
+                        st.session_state.temp_matriz = cargar_json_seguro(r['descripcion'])
+                        st.session_state.edit_id = r['id']
+                        st.rerun()
+                    if c4.button("🗑️", key=f"d_{r['id']}"):
+                        supabase.table("productos").delete().eq("id", r['id']).execute()
+                        st.rerun()
+                st.divider()
 
-        with tabs[1]:
+        with tab_prod:
+            busq_i = st.text_input("🔍 Filtrar productos...", key="busq_inv_prod")
+            df_prod = df_all[df_all["tipo"] != "servicio"] if not df_all.empty else pd.DataFrame()
+            if not df_prod.empty and busq_i:
+                df_prod = df_prod[
+                    df_prod['nombre'].str.contains(busq_i, case=False, na=False)
+                    | df_prod['codigo'].str.contains(busq_i, case=False, na=False)
+                ]
+            mostrar_tarjetas(df_prod, es_servicio=False)
+
+        with tab_serv:
+            busq_s = st.text_input("🔍 Filtrar servicios...", key="busq_inv_serv")
+            df_serv = df_all[df_all["tipo"] == "servicio"] if not df_all.empty else pd.DataFrame()
+            if not df_serv.empty and busq_s:
+                df_serv = df_serv[
+                    df_serv['nombre'].str.contains(busq_s, case=False, na=False)
+                    | df_serv['codigo'].str.contains(busq_s, case=False, na=False)
+                ]
+            mostrar_tarjetas(df_serv, es_servicio=True)
+
+        with tab_nuevo:
             cats = [c['valor'] for c in obtener_config("categoria")] or ["GENERAL"]
             subs = [s['valor'] for s in obtener_config("subcategoria")] or ["GENERAL"]
+
+            n_tipo = st.radio(
+                "¿Qué vas a registrar?",
+                ["producto", "servicio"],
+                format_func=lambda x: "📦 Producto físico (con stock)" if x == "producto" else "✨ Servicio / Personalización (sin stock)",
+                horizontal=True,
+                key="n_tipo",
+            )
             c_n1, c_n2 = st.columns(2)
             with c_n1:
-                n_cat = st.selectbox("Categoría", cats)
-                n_sub = st.selectbox("Subcategoría", subs)
-                n_sku = st.text_input("Código (SKU)", value=generar_sku(n_cat, n_sub))
-                n_nom = st.text_input("Nombre")
-                n_pub = st.number_input("Venta", 0.0)
-                n_inv = st.number_input("Costo", 0.0)
-                n_desc = st.text_area("Notas")
-                n_foto = st.file_uploader("Foto", type=["jpg","png","jpeg"])
+                n_cat = st.selectbox("Categoría", cats, key="n_cat")
+                n_sub = st.selectbox("Subcategoría", subs, key="n_sub")
+                sku_default = f"SRV-{generar_sku(n_cat, n_sub)}" if n_tipo == "servicio" else generar_sku(n_cat, n_sub)
+                n_sku = st.text_input("Código (SKU)", value=sku_default, key="n_sku")
+                n_nom = st.text_input("Nombre (ej. Estampado vinil frente)" if n_tipo == "servicio" else "Nombre", key="n_nom")
+                n_pub = st.number_input("Precio Venta ($)", 0.0, key="n_pub")
+                n_inv = st.number_input("Costo estimado insumos/mano de obra ($)" if n_tipo == "servicio" else "Costo ($)", 0.0, key="n_inv")
+                n_desc = st.text_area("Notas / Detalles", key="n_desc")
+                n_foto = st.file_uploader("Foto (opcional)", type=["jpg","png","jpeg"], key="n_foto")
             with c_n2:
-                st.write("**Variantes**")
-                v_c, v_t, v_s = st.text_input("Color "), st.text_input("Talla "), st.number_input("Stock Inicial", 0)
-                if st.button("➕ Añadir"):
-                    if v_c and v_t:
-                        st.session_state.temp_matriz.setdefault(v_c.upper().strip(), {})[v_t.upper().strip()] = int(v_s)
-                for cn, tallas in list(st.session_state.temp_matriz.items()):
-                    if cn != "_info_extra":
-                        for tn, qs in list(tallas.items()):
-                            st.caption(f"📍 {cn} - {tn}: {qs}")
-            
-            if st.button("💾 REGISTRAR", type="primary", use_container_width=True):
+                if n_tipo == "producto":
+                    st.write("**Variantes**")
+                    v_c = st.text_input("Color ", key="n_vc")
+                    v_t = st.text_input("Talla ", key="n_vt")
+                    v_s = st.number_input("Stock Inicial", 0, key="n_vs")
+                    if st.button("➕ Añadir", key="n_add_var"):
+                        if v_c and v_t:
+                            st.session_state.temp_matriz.setdefault(v_c.upper().strip(), {})[v_t.upper().strip()] = int(v_s)
+                    for cn, tallas in list(st.session_state.temp_matriz.items()):
+                        if cn != "_info_extra":
+                            for tn, qs in list(tallas.items()):
+                                st.caption(f"📍 {cn} - {tn}: {qs}")
+                else:
+                    st.info("✨ Los servicios no descuentan inventario ni piden tallas/colores.")
+
+            if st.button("💾 REGISTRAR", type="primary", use_container_width=True, key="n_btn_reg"):
                 url = subir_imagen_supabase(n_foto, n_sku)
-                st.session_state.temp_matriz["_info_extra"] = n_desc
-                v_solo = {k: v for k, v in st.session_state.temp_matriz.items() if k != "_info_extra"}
-                total_s = sum(int(q) for c, t in v_solo.items() for q in t.values())
+                if n_tipo == "servicio":
+                    matriz_ins = {"_info_extra": n_desc}
+                    total_s = 999999
+                else:
+                    st.session_state.temp_matriz["_info_extra"] = n_desc
+                    matriz_ins = st.session_state.temp_matriz
+                    v_solo = {k: v for k, v in matriz_ins.items() if k != "_info_extra"}
+                    total_s = sum(int(q) for c, t in v_solo.items() for q in t.values())
+
                 supabase.table("productos").insert({
-                    "codigo": n_sku, "nombre": n_nom, "precio_pub": n_pub, "precio_inv": n_inv, 
-                    "stock": total_s, "descripcion": json.dumps(st.session_state.temp_matriz), 
+                    "tipo": n_tipo,
+                    "codigo": n_sku, "nombre": n_nom, "precio_pub": n_pub, "precio_inv": n_inv,
+                    "stock": total_s, "descripcion": json.dumps(matriz_ins),
                     "categoria": n_cat, "subcategoria": n_sub, "foto_path": url
                 }).execute()
-                st.session_state.temp_matriz = {}; st.success("Registrado"); st.rerun()
+                st.session_state.temp_matriz = {}
+                st.success("Registrado")
+                st.rerun()
+                
 # --- SECCIÓN: CONFIGURACIÓN ---
 elif menu == "Configuración" and st.session_state.role == "admin":
     st.header("⚙️ Configuración")

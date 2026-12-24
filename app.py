@@ -194,7 +194,7 @@ if menu == "Ventas":
                 }).execute()
             st.session_state.carrito = []; st.success("Venta Exitosa"); st.rerun()
 
-## --- SECCIÓN: INVENTARIO ---
+# --- SECCIÓN: INVENTARIO ---
 elif menu == "Inventario":
     if st.session_state.edit_id:
         st.header("✏️ Editor Maestro")
@@ -284,26 +284,39 @@ elif menu == "Inventario":
                         | df_i['codigo'].str.contains(busq_i, case=False, na=False)
                     ]
                 for _, r in df_i.iterrows():
-                    c1, c2, c3, c4 = st.columns([1, 4, 0.5, 0.5])
+                    c1, c2, c3, c4 = st.columns([1.1, 4.2, 0.55, 0.55])
                     
                     # --- FIX: VALIDACIÓN DE IMAGEN REFORZADA ---
                     img_path = r.get('foto_path')
                     if img_path and str(img_path).startswith("http"):
-                        c1.image(img_path, width=80)
+                        c1.image(img_path, width=88)
                     else:
                         c1.write("🚫")
                     
                     precio_venta = float(r.get('precio_pub') or 0)
-                    c2.write(f"**{r['codigo']}** - {r['nombre']}")
+                    c2.markdown(
+                        f"<div style='font-size:1.25rem; font-weight:700; line-height:1.25; margin-bottom:2px;'>"
+                        f"{r['codigo']} - {r['nombre']}</div>",
+                        unsafe_allow_html=True,
+                    )
                     c2.caption(f"Stock: {r['stock']} | {r['categoria']} > {r['subcategoria']}")
                     if es_admin:
                         precio_costo = float(r.get('precio_inv') or 0)
                         margen = precio_venta - precio_costo
                         c2.markdown(
-                            f"💵 Venta: **${precio_venta:,.2f}** · 🏷️ Costo: **${precio_costo:,.2f}** · 📈 Margen: **${margen:,.2f}**"
+                            f"<div style='display:flex; flex-wrap:wrap; gap:12px; margin-top:4px; align-items:baseline;'>"
+                            f"<span style='font-size:1.18rem; font-weight:700;'>💵 Venta: ${precio_venta:,.2f}</span>"
+                            f"<span style='font-size:1.12rem; font-weight:600; opacity:0.92;'>🏷️ Costo: ${precio_costo:,.2f}</span>"
+                            f"<span style='font-size:1.05rem; font-weight:600; opacity:0.85;'>📈 Margen: ${margen:,.2f}</span>"
+                            f"</div>",
+                            unsafe_allow_html=True,
                         )
                     else:
-                        c2.markdown(f"💵 Venta: **${precio_venta:,.2f}**")
+                        c2.markdown(
+                            f"<div style='font-size:1.2rem; font-weight:700; margin-top:4px;'>"
+                            f"💵 Venta: ${precio_venta:,.2f}</div>",
+                            unsafe_allow_html=True,
+                        )
 
                     if es_admin:
                         if c3.button("✏️", key=f"e_{r['id']}"):
@@ -350,7 +363,6 @@ elif menu == "Inventario":
                     "categoria": n_cat, "subcategoria": n_sub, "foto_path": url
                 }).execute()
                 st.session_state.temp_matriz = {}; st.success("Registrado"); st.rerun()
-
 # --- SECCIÓN: CONFIGURACIÓN ---
 elif menu == "Configuración" and st.session_state.role == "admin":
     st.header("⚙️ Configuración")

@@ -45,6 +45,18 @@ def subir_imagen_supabase(archivo, sku):
         return supabase.storage.from_('fotos').get_public_url(nombre_archivo)
     except: return None
 
+def calcular_horas(fecha_str, hora_ini, hora_fin):
+    if not hora_ini or not hora_fin:
+        return 0.0
+    base = datetime.fromisoformat(str(fecha_str))
+    t_ini = datetime.strptime(str(hora_ini)[:8], "%H:%M:%S").time()
+    t_fin = datetime.strptime(str(hora_fin)[:8], "%H:%M:%S").time()
+    dt_ini = datetime.combine(base.date(), t_ini)
+    dt_fin = datetime.combine(base.date(), t_fin)
+    if dt_fin < dt_ini:
+        dt_fin += timedelta(days=1)
+    return round((dt_fin - dt_ini).total_seconds() / 3600, 2)
+
 # --- 3. MANEJO DE ESTADO DE SESIÓN ---
 if "auth" not in st.session_state: st.session_state.auth = False
 if "carrito" not in st.session_state: st.session_state.carrito = []
@@ -73,7 +85,7 @@ with st.sidebar:
             st.rerun()
         menu = "Inventario"
     else:
-        opc = ["Ventas", "Inventario"]
+        opc = ["Ventas", "Inventario", "Asistencia"]
         if st.session_state.role == "admin": opc += ["Configuración", "Reportes"]
         menu = st.radio("Sección", opc)
         if st.button("🚪 Cerrar Sesión", use_container_width=True):
@@ -324,3 +336,127 @@ elif menu == "Reportes" and st.session_state.role == "admin":
         st.metric("Ganancia Neta", f"${df['ganancia'].sum():,.2f}")
         st.dataframe(df[["fecha_venta", "producto", "cantidad", "precio_total", "vendedor", "metodo_pago"]])
     else: st.warning("Sin ventas.")
+
+# --- SECCION: ASISTENCIA ---
+elif menu == "Asistencia":
+    st.header("🕒 Control de Asistencia")
+    hoy_local = datetime.now(ZONA_LOCAL).date()
+    ahora_local = datetime.now(ZONA_LOCAL).time().replace(microsecond=0)
+
+    vendedores_cfg = [v["valor"] for v in obtener_config("vendedor")]
+    lista_trabajadores = vendedores_cfg or ["equipo", "admin"]
+
+    tab_reg, tab_calc = st.tabs(["⏱️ Entrada / Salida", "💵 Horas y Pago"]) if st.session_state.role == "admin" else (st.container(), None)
+
+    with tab_reg:
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.session_state.role == "admin":
+                trabajador = st.selectbox("Trabajador", lista_trabajadores, key="asist_trab")
+            else:
+                trabajador = st.text_input("Tu nombre / usuario", value=st.session_state.role, key="asist_trab_eq")
+            fecha_reg = st.date_input("Fecha", value=hoy_local, key="asist_fecha")
+        with c2:
+            hora_ent = st.time_input("Horario de inicio", value=ahora_local, key="asist_ini")
+            marcar_salida = st.checkbox("Registrar horario de término ahora", value=False, key="asist_chk_fin")
+            hora_sal = st.time_input("Horario de término", value=ahora_local, key="asist_fin", disabled=not marcar_salida)
+
+        notas_asist = st.text_input("Notas (opcional)", key="asist_notas")
+
+        # Buscar si ya existe un registro abierto hoy para ese trabajador
+        abierto = (
+            supabase.table("asistencia")
+            .select("*")
+            .eq("trabajador", trabajador.strip().upper())
+            .eq("fecha", fecha_reg.isoformat())
+            .is_("hora_salida", "null")
+            .order("id", desc=True)
+            .limit(1)
+            .execute()
+            .data
+        )
+
+        col_b1, col_b2 = st.columns(2)
+        if col_b1.button("✅ Registrar Entrada", type="primary", use_container_width=True):
+            horas_calc = calcular_horas(fecha_reg, hora_ent, hora_sal) if marcar_salida else 0
+            payload = {
+                "trabajador": trabajador.strip().upper(),
+                "rol": st.session_state.role,
+                "fecha": fecha_reg.isoformat(),
+                "hora_entrada": hora_ent.strftime("%H:%M:%S"),
+                "hora_salida": hora_sal.strftime("%H:%M:%S") if marcar_salida else None,
+                "horas_trabajadas": horas_calc,
+                "notas": notas_asist.strip() or None,
+            }
+            supabase.table("asistencia").insert(payload).execute()
+            st.success("Entrada registrada.")
+            st.rerun()
+
+        if abierto and col_b2.button("🏁 Cerrar Turno (Salida)", use_container_width=True):
+            reg_id = abierto[0]["id"]
+            horas_calc = calcular_horas(abierto[0]["fecha"], abierto[0]["hora_entrada"], hora_sal)
+            supabase.table("asistencia").update({
+                "hora_salida": hora_sal.strftime("%H:%M:%S"),
+                "horas_trabajadas": horas_calc,
+            }).eq("id", reg_id).execute()
+            st.success(f"Salida registrada ({horas_calc:.2f} hrs).")
+            st.rerun()
+
+        st.divider()
+        st.subheader("Registros del día")
+        res_dia = (
+            supabase.table("asistencia")
+            .select("*")
+            .eq("fecha", fecha_reg.isoformat())
+            .order("id", desc=True)
+            .execute()
+        )
+        if res_dia.data:
+            df_dia = pd.DataFrame(res_dia.data)
+            if st.session_state.role != "admin":
+                df_dia = df_dia[df_dia["trabajador"] == trabajador.strip().upper()]
+            st.dataframe(
+                df_dia[["id", "trabajador", "fecha", "hora_entrada", "hora_salida", "horas_trabajadas", "notas"]],
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("Sin registros para la fecha seleccionada.")
+
+    if st.session_state.role == "admin" and tab_calc is not None:
+        with tab_calc:
+            f1, f2, f3 = st.columns(3)
+            ini_p = f1.date_input("Desde", value=hoy_local - timedelta(days=7), key="pay_ini")
+            fin_p = f2.date_input("Hasta", value=hoy_local, key="pay_fin")
+            tarifa_hora = f3.number_input("Pago por hora ($)", min_value=0.0, value=60.0, step=5.0, key="pay_rate")
+
+            res_p = (
+                supabase.table("asistencia")
+                .select("*")
+                .gte("fecha", ini_p.isoformat())
+                .lte("fecha", fin_p.isoformat())
+                .order("fecha", desc=True)
+                .execute()
+            )
+            if res_p.data:
+                df_p = pd.DataFrame(res_p.data)
+                df_p["horas_trabajadas"] = pd.to_numeric(df_p["horas_trabajadas"], errors="coerce").fillna(0.0)
+                resumen = (
+                    df_p.groupby("trabajador", as_index=False)["horas_trabajadas"]
+                    .sum()
+                    .rename(columns={"horas_trabajadas": "Horas Totales"})
+                )
+                resumen["Pago Estimado ($)"] = (resumen["Horas Totales"] * tarifa_hora).round(2)
+
+                st.metric("Total Horas del Periodo", f"{resumen['Horas Totales'].sum():.2f} hrs")
+                st.metric("Nómina Estimada", f"${resumen['Pago Estimado ($)'].sum():,.2f}")
+                st.dataframe(resumen, use_container_width=True, hide_index=True)
+
+                st.caption("Detalle de jornadas (si algún registro quedó sin hora de salida, marca 0.00 hrs hasta cerrarlo):")
+                st.dataframe(
+                    df_p[["fecha", "trabajador", "hora_entrada", "hora_salida", "horas_trabajadas", "notas"]],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.warning("No hay asistencias en ese rango de fechas.")

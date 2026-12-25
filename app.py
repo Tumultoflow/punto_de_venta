@@ -634,7 +634,7 @@ elif menu == "Inventario":
             url = subir_imagen_supabase(e_foto, e_sku) or p['foto_path']
             if e_tipo == "servicio":
                 matriz_guardar = {"_info_extra": e_desc}
-                total_e = 999999  # Stock ilimitado lógico para servicios
+                total_e = 999999
             else:
                 st.session_state.temp_matriz["_info_extra"] = e_desc
                 matriz_guardar = st.session_state.temp_matriz
@@ -753,8 +753,26 @@ elif menu == "Inventario":
             with c_n1:
                 n_cat = st.selectbox("Categoría", cats, key="n_cat")
                 n_sub = st.selectbox("Subcategoría", subs, key="n_sub")
-                sku_default = f"SRV-{generar_sku(n_cat, n_sub)}" if n_tipo == "servicio" else generar_sku(n_cat, n_sub)
-                n_sku = st.text_input("Código (SKU)", value=sku_default, key="n_sku")
+
+                sku_auto = f"SRV-{generar_sku(n_cat, n_sub)}" if n_tipo == "servicio" else generar_sku(n_cat, n_sub)
+                firma_auto = f"{n_tipo}|{n_cat}|{n_sub}"
+
+                if (
+                    "n_sku" not in st.session_state
+                    or st.session_state.get("n_sku_firma") != firma_auto
+                ):
+                    st.session_state["n_sku"] = sku_auto
+                    st.session_state["n_sku_firma"] = firma_auto
+
+                col_sku, col_btn_sku = st.columns([4, 1])
+                with col_sku:
+                    n_sku = st.text_input("Código (SKU)", key="n_sku")
+                with col_btn_sku:
+                    st.write("")
+                    if st.button("🔄", help="Regenerar SKU", key="btn_regen_sku"):
+                        st.session_state["n_sku"] = sku_auto
+                        st.rerun()
+
                 n_nom = st.text_input("Nombre (ej. Estampado vinil frente)" if n_tipo == "servicio" else "Nombre", key="n_nom")
                 n_pub = st.number_input("Precio Venta ($)", 0.0, key="n_pub")
                 n_inv = st.number_input("Costo estimado insumos/mano de obra ($)" if n_tipo == "servicio" else "Costo ($)", 0.0, key="n_inv")
@@ -793,7 +811,10 @@ elif menu == "Inventario":
                     "stock": total_s, "descripcion": json.dumps(matriz_ins),
                     "categoria": n_cat, "subcategoria": n_sub, "foto_path": url
                 }).execute()
+
                 st.session_state.temp_matriz = {}
+                st.session_state.pop("n_sku_firma", None)
+                st.session_state.pop("n_sku", None)
                 st.success("Registrado")
                 st.rerun()
                 
